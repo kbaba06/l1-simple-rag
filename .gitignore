@@ -10,3 +10,4 @@ venv/
 *.pdf
 .ruff_cache/
 .pytest_cache/
+tests/

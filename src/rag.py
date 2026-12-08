@@ -20,6 +20,36 @@ class AlreadyIngestedError(Exception):
     pass
 
 
+IS_10K_PROMPT = """You classify SEC filings. Given the first pages of a document, decide whether
+it is a Form 10-K annual report (amendments, 10-K/A, count; 10-Q, 20-F, 8-K, proxy statements,
+glossy annual reports to shareholders and documents that merely discuss a 10-K do not).
+Reply with exactly one word: YES or NO."""
+
+
+def _chat(system: str, user: str, temperature: float = 0.1) -> str:
+    r = httpx.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+        json={
+            "model": settings.groq_model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        },
+        timeout=120,
+    )
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
+
+
+def is_10k(text: str) -> bool:
+    """Ask the LLM whether the opening pages belong to a Form 10-K."""
+    # ponytail: first ~8k chars only (the cover page decides it); send more if covers get missed
+    return _chat(IS_10K_PROMPT, text[:8000], temperature=0).strip().upper().startswith("YES")
+
+
 def chunk_words(text: str, size: int, overlap: int) -> list[str]:
     """Split text into windows of `size` words, each overlapping the previous by `overlap`."""
     words = text.split()
@@ -56,7 +86,7 @@ def _ensure_collection(client: QdrantClient) -> None:
 
 
 def ingest(path: str | Path) -> dict:
-    """Parse, chunk, embed and store a PDF. Rejects a file whose bytes were already ingested."""
+    """Parse, chunk, embed and store a 10-K PDF. Rejects non-10-Ks and already-ingested files."""
     path = Path(path)
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"Only PDF files are supported, got {path.suffix!r}")
@@ -76,6 +106,8 @@ def ingest(path: str | Path) -> dict:
     pages = LiteParse(output_format="markdown", ocr_enabled=True, image_mode="off").parse(
         str(path)
     ).pages
+    if not is_10k(" ".join(p.text or p.markdown or "" for p in pages[:3])):
+        raise ValueError(f"{path.name} does not look like a Form 10-K annual report")
     chunks = [
         {"doc_id": doc_id, "source": path.name, "page": p.page_num, "text": c}
         for p in pages
@@ -116,21 +148,7 @@ def ask(question: str) -> str:
         f"[{i}] ({h.payload['source']}, p.{h.payload['page']})\n{h.payload['text']}"
         for i, h in enumerate(hits, 1)
     )
-    r = httpx.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-        json={
-            "model": settings.groq_model,
-            "temperature": 0.1,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
-            ],
-        },
-        timeout=120,
-    )
-    r.raise_for_status()
-    answer = r.json()["choices"][0]["message"]["content"]
+    answer = _chat(SYSTEM_PROMPT, f"Context:\n{context}\n\nQuestion: {question}")
     sources = "\n".join(
         f"[{i}] {h.payload['source']}, p.{h.payload['page']}" for i, h in enumerate(hits, 1)
     )

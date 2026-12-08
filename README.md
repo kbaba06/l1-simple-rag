@@ -63,4 +63,4 @@ python -m src.rag ask "What are the termination clauses?"
 
 - Each question is answered independently (no chat memory).
 - Dense vector search only: no keyword search or reranking.
-- PDF only.
+- PDF only, and only Form 10-K annual reports: the LLM checks the first 3 pages before ingesting (one extra Groq call per upload).
